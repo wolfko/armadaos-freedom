@@ -12,8 +12,14 @@ jobs:
     name: Build kShimC runtime for TB710FU
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out source
+      # 20261129.d7783a9 包对应的源码提交
+      - name: Check out source (20261129.d7783a9)
         uses: actions/checkout@v4
+        with:
+          ref: d7783a989900e87ccc2deea8183354f0dafdd064
+
+      - name: Show checked out revision
+        run: git log -1 --format='%H %ad %s'
 
       - name: Install dependencies
         run: |
@@ -118,6 +124,6 @@ jobs:
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-patched
+          name: kShimC-tb710fu-1129-patched
           path: devices/lenovo-tb323fu/boot/kshim-success-source/build/tb710fu/kShimC.bin
           if-no-files-found: error
