@@ -1,0 +1,101 @@
+name: Build kShimC (TB710FU)
+
+# 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build kShimC runtime for TB710FU
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            python3 python3-kconfiglib device-tree-compiler libfdt-dev \
+            git ca-certificates
+
+      # TB710FU 8GB: ABL 的 memory 列表里有一个 size=0 的项，
+      # memory_total() 遇到它就整体判未知。这里跳过该项。
+      - name: Apply zero-size memory fix
+        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
+        run: |
+          python3 - <<'PY'
+          import sys
+          path = "src/dt/device_info.c"
+          s = open(path, encoding="utf-8").read()
+          old = "            if (!size)\n                return -1;\n"
+          new = "            if (!size)\n                continue;  /* TB710FU: skip zero-size DDR bank */\n"
+          if old not in s:
+              print("pattern not found", file=sys.stderr)
+              sys.exit(1)
+          open(path, "w", encoding="utf-8").write(s.replace(old, new))
+          print("patched device_info.c")
+          PY
+
+      - name: Prepare LVGL and CrDK
+        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
+        run: |
+          set -euo pipefail
+          checkout() {
+            url="$1"
+            sha="$2"
+            dest="$3"
+            if [ -e "${dest}" ] && [ ! -d "${dest}/.git" ]; then
+              echo "error: ${dest} exists without .git" >&2
+              exit 1
+            fi
+            if [ ! -d "${dest}/.git" ]; then
+              git init --quiet "${dest}"
+              git -C "${dest}" remote add origin "${url}"
+            fi
+            git -C "${dest}" fetch --quiet --depth 1 origin "${sha}"
+            git -C "${dest}" checkout --quiet --detach FETCH_HEAD
+            actual="$(git -C "${dest}" rev-parse HEAD)"
+            if [ "${actual}" != "${sha}" ]; then
+              echo "error: ${dest} is at ${actual}, expected ${sha}" >&2
+              exit 1
+            fi
+          }
+          checkout https://github.com/Project-Aloha/CrDK \
+            b6c3335136b7f6b28271917de11e8f11982975fc lib/CrDK
+          checkout https://github.com/lvgl/lvgl \
+            7f07a129e8d77f4984fff8e623fd5be18ff42e74 third_party/lvgl
+
+      - name: Prepare libfdt
+        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
+        run: |
+          set -euo pipefail
+          dep="${RUNNER_TEMP}/dependency-sources/kShimC"
+          git init --quiet "${dep}"
+          git -C "${dep}" remote add origin https://github.com/sunflower2333/kShimC
+          git -C "${dep}" fetch --quiet --depth 1 origin \
+            82ce6eaa10c36e64cfd3f16799172d854f9a955b
+          git -C "${dep}" checkout --quiet --detach FETCH_HEAD
+          git -C "${dep}" archive \
+            82ce6eaa10c36e64cfd3f16799172d854f9a955b lib/libfdt | tar -x -C .
+          sed -i '/^#include <stdint.h>$/a #include <stdlib.h>' \
+            lib/libfdt/include/libfdt_env.h
+
+      - name: Build runtime
+        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
+        run: |
+          python3 tools/build_runtime.py --config configs/tb710fu_android_defconfig --out build/tb710fu
+          ls -l build/tb710fu
+          sha256sum build/tb710fu/kShimC.bin
+
+      - name: Upload kShimC.bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: kShimC-tb710fu-patched
+          path: devices/lenovo-tb323fu/boot/kshim-success-source/build/tb710fu/kShimC.bin
+          if-no-files-found: error
