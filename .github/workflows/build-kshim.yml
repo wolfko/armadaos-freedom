@@ -15,14 +15,71 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install toolchain
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            python3 python3-kconfiglib device-tree-compiler libfdt-dev \
-            git ca-certificates
+            git ca-certificates cmake ninja-build \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            python3 python3-venv
+
+      - name: Prepare genconfig
+        run: |
+          set -euo pipefail
+          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
+          python3 -m venv "$K/build/venv"
+          "$K/build/venv/bin/pip" install --quiet kconfiglib
+          echo "$K/build/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Restore pinned dependencies
+        run: |
+          set -euo pipefail
+          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
+          checkout() {
+            url="$1"
+            sha="$2"
+            dest="$3"
+            git init --quiet "$dest"
+            git -C "$dest" remote add origin "$url"
+            git -C "$dest" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dest" checkout --quiet --detach FETCH_HEAD
+            actual="$(git -C "$dest" rev-parse HEAD)"
+            if [ "$actual" != "$sha" ]; then
+              echo "error: $dest is at $actual, expected $sha" >&2
+              exit 1
+            fi
+          }
+          checkout https://github.com/Project-Aloha/CrDK \
+            b6c3335136b7f6b28271917de11e8f11982975fc "$K/lib/CrDK"
+          checkout https://github.com/picolibc/picolibc \
+            f7edb0869e64b9d687f46961adeef7154921fe92 "$K/lib/picolibc"
+          checkout https://github.com/lvgl/lvgl \
+            7f07a129e8d77f4984fff8e623fd5be18ff42e74 "$K/third_party/lvgl"
+
+      - name: Restore libfdt
+        run: |
+          set -euo pipefail
+          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
+          dep="$K/build/dependency-sources/kShimC"
+          git init --quiet "$dep"
+          git -C "$dep" remote add origin https://github.com/sunflower2333/kShimC
+          git -C "$dep" fetch --quiet --depth=1 origin \
+            82ce6eaa10c36e64cfd3f16799172d854f9a955b
+          git -C "$dep" checkout --quiet --detach FETCH_HEAD
+          git -C "$dep" archive \
+            82ce6eaa10c36e64cfd3f16799172d854f9a955b lib/libfdt | tar -x -C "$K"
+          sed -i '/^#include <stdint.h>$/a #include <stdlib.h>' \
+            "$K/lib/libfdt/include/libfdt_env.h"
+          cd "$K"
+          printf '%s  %s\n' \
+            132cb14b8f0b323e5701d4bfcb0ebba4b1f35726bfdfa6739f18ad638d20e582 \
+            lib/libfdt/include/libfdt_env.h | sha256sum -c -
+
+      - name: Normalize CrDK patch line endings
+        run: |
+          set -euo pipefail
+          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
+          sed -i 's/\r$//' "$K/ports/crdk/patches/"*.patch
 
       # TB710FU 8GB: ABL 的 memory 列表里有一个 size=0 的项，
       # memory_total() 遇到它就整体判未知。这里跳过该项。
@@ -42,55 +99,20 @@ jobs:
           print("patched device_info.c")
           PY
 
-      - name: Prepare LVGL and CrDK
-        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
-        run: |
-          set -euo pipefail
-          checkout() {
-            url="$1"
-            sha="$2"
-            dest="$3"
-            if [ -e "${dest}" ] && [ ! -d "${dest}/.git" ]; then
-              echo "error: ${dest} exists without .git" >&2
-              exit 1
-            fi
-            if [ ! -d "${dest}/.git" ]; then
-              git init --quiet "${dest}"
-              git -C "${dest}" remote add origin "${url}"
-            fi
-            git -C "${dest}" fetch --quiet --depth 1 origin "${sha}"
-            git -C "${dest}" checkout --quiet --detach FETCH_HEAD
-            actual="$(git -C "${dest}" rev-parse HEAD)"
-            if [ "${actual}" != "${sha}" ]; then
-              echo "error: ${dest} is at ${actual}, expected ${sha}" >&2
-              exit 1
-            fi
-          }
-          checkout https://github.com/Project-Aloha/CrDK \
-            b6c3335136b7f6b28271917de11e8f11982975fc lib/CrDK
-          checkout https://github.com/lvgl/lvgl \
-            7f07a129e8d77f4984fff8e623fd5be18ff42e74 third_party/lvgl
-
-      - name: Prepare libfdt
-        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
-        run: |
-          set -euo pipefail
-          dep="${RUNNER_TEMP}/dependency-sources/kShimC"
-          git init --quiet "${dep}"
-          git -C "${dep}" remote add origin https://github.com/sunflower2333/kShimC
-          git -C "${dep}" fetch --quiet --depth 1 origin \
-            82ce6eaa10c36e64cfd3f16799172d854f9a955b
-          git -C "${dep}" checkout --quiet --detach FETCH_HEAD
-          git -C "${dep}" archive \
-            82ce6eaa10c36e64cfd3f16799172d854f9a955b lib/libfdt | tar -x -C .
-          sed -i '/^#include <stdint.h>$/a #include <stdlib.h>' \
-            lib/libfdt/include/libfdt_env.h
-
       - name: Build runtime
         working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
         run: |
-          python3 tools/build_runtime.py --config configs/tb710fu_android_defconfig --out build/tb710fu
+          set -euo pipefail
+          if ! python3 tools/build_runtime.py \
+              --config configs/tb710fu_android_defconfig --out build/tb710fu --jobs 4; then
+            echo "=== build failed; showing logs ==="
+            find build -maxdepth 3 -name '*.log' -print -exec tail -n 120 {} \; || true
+            exit 1
+          fi
           ls -l build/tb710fu
+          size=$(stat -c %s build/tb710fu/kShimC.bin)
+          echo "kShimC.bin size: $size"
+          test "$size" = "4194304"
           sha256sum build/tb710fu/kShimC.bin
 
       - name: Upload kShimC.bin
