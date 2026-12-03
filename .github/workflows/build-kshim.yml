@@ -62,11 +62,16 @@ jobs:
                   "extern char kshim_disk_detail[40];\n",
               ),
               (
-                  "                        char rr[64];\n"
-                  '                        snprintf(rr, sizeof rr, "m13:diskrc=%d", disk_stage_rc);\n',
+                  '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
+                  "                           disk_stage_rc);\n",
+                  '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
+                  "                           disk_stage_rc);\n"
+                  "                    {\n"
                   "                        char rr[80];\n"
                   '                        snprintf(rr, sizeof rr, "m13:rc=%d:%s",\n'
-                  "                                 disk_stage_rc, kshim_disk_detail);\n",
+                  "                                 disk_stage_rc, kshim_disk_detail);\n"
+                  "                        dt_probe_report((void *)(uintptr_t)device_tree_address, rr);\n"
+                  "                    }\n",
               ),
           ])
 
