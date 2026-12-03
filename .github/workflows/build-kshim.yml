@@ -1,9 +1,7 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
-# 官方 build_files/build-edl-runtime.sh + 两处诊断补丁（必须 commit 后才进构建）：
-#   1) 移交失败时把 m15 报告也写进 ABL 交给 Android 的 DT；
-#   2) DiskLinux 阶段失败时把 disk_stage_rc 写进同一份 DT。
+# 官方 build_files/build-edl-runtime.sh + 诊断补丁（必须 commit 后才进构建）。
 on:
   workflow_dispatch:
 
@@ -15,7 +13,6 @@ jobs:
     name: Build kShimC runtime for TB710FU
     runs-on: ubuntu-24.04
     steps:
-      # 20261129.d7783a9 包对应的源码提交
       - name: Check out source (20261129.d7783a9)
         uses: actions/checkout@v4
         with:
@@ -44,49 +41,141 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import sys
-          path = "devices/lenovo-tb323fu/boot/kshim-success-source/src/core/main.c"
-          s = open(path, encoding="utf-8").read()
+          root = "devices/lenovo-tb323fu/boot/kshim-success-source/"
+          failures = []
 
-          # 1) memory handoff failure: also report into the Android DT
-          old1 = (
-              "                if (n > 0 && n < (int)sizeof(report))\n"
-              "                    dt_probe_report((void *)runtime_fdt, report);\n"
-          )
-          new1 = (
-              "                if (n > 0 && n < (int)sizeof(report)) {\n"
-              "                    dt_probe_report((void *)runtime_fdt, report);\n"
-              "                    dt_probe_report((void *)(uintptr_t)device_tree_address, report);\n"
-              "                }\n"
-          )
-          if old1 not in s:
-              print("pattern 1 not found", file=sys.stderr)
+          def patch(rel, pairs):
+              path = root + rel
+              s = open(path, encoding="utf-8").read()
+              for old, new in pairs:
+                  if old not in s:
+                      failures.append((rel, old[:60]))
+                      continue
+                  s = s.replace(old, new, 1)
+              open(path, "w", encoding="utf-8").write(s)
+
+          # ---- main.c: report m13 with sub-stage detail ------------------
+          patch("src/core/main.c", [
+              (
+                  "extern unsigned char __image_start_address__[];\n",
+                  "extern unsigned char __image_start_address__[];\n"
+                  "extern char kshim_disk_detail[40];\n",
+              ),
+              (
+                  "                        char rr[64];\n"
+                  '                        snprintf(rr, sizeof rr, "m13:diskrc=%d", disk_stage_rc);\n',
+                  "                        char rr[80];\n"
+                  '                        snprintf(rr, sizeof rr, "m13:rc=%d:%s",\n'
+                  "                                 disk_stage_rc, kshim_disk_detail);\n",
+              ),
+          ])
+
+          # ---- boot_disk_stage.c: record which step failed --------------
+          patch("src/arch/arm64/boot_disk_stage.c", [
+              (
+                  '#include <libfdt.h>\n',
+                  '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n',
+              ),
+              (
+                  "    if (rc != 0)\n        return rc;\n\n    struct kshim_disk_boot_image staged;\n",
+                  '    if (rc != 0) {\n'
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "n%d", rc);\n'
+                  "        return rc;\n"
+                  "    }\n\n    struct kshim_disk_boot_image staged;\n",
+              ),
+              (
+                  "                                   &staged.kernel_start, &staged.kernel_bytes);\n    if (rc != 0)\n        return rc;\n",
+                  "                                   &staged.kernel_start, &staged.kernel_bytes);\n"
+                  '    if (rc != 0) {\n'
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "k%d", rc);\n'
+                  "        return rc;\n"
+                  "    }\n",
+              ),
+              (
+                  "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n    if (rc != 0)\n        return rc;\n",
+                  "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n"
+                  '    if (rc != 0) {\n'
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "d%d", rc);\n'
+                  "        return rc;\n"
+                  "    }\n",
+              ),
+              (
+                  "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0)\n        return -FDT_ERR_BADVALUE;\n",
+                  "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "cm");\n'
+                  "        return -FDT_ERR_BADVALUE;\n"
+                  "    }\n",
+              ),
+          ])
+
+          # ---- boot_disk_native.c: sub-step codes -----------------------
+          patch("src/arch/arm64/boot_disk_native.c", [
+              (
+                  '#include "boot_ext4.h"\n',
+                  '#include "boot_ext4.h"\n#include <stdio.h>\n\nextern char kshim_disk_detail[40];\n',
+              ),
+              (
+                  "    rc = kshim_gpt_find_linux_boot(dev, part, scratch, scratch_bytes);\n"
+                  "    if (rc != KSHIM_STORAGE_OK)\n        return rc;\n",
+                  "    rc = kshim_gpt_find_linux_boot(dev, part, scratch, scratch_bytes);\n"
+                  "    if (rc != KSHIM_STORAGE_OK) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "g%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
+              (
+                  "    rc = kshim_ext4_read_uuid(dev, part, fs_uuid, scratch, scratch_bytes);\n"
+                  "    if (rc != 0)\n        return rc;\n",
+                  "    rc = kshim_ext4_read_uuid(dev, part, fs_uuid, scratch, scratch_bytes);\n"
+                  "    if (rc != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "x%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
+              (
+                  "    if (memcmp(fs_uuid, entry->boot_uuid, sizeof(fs_uuid)) != 0)\n        return KSHIM_STORAGE_FORMAT;\n",
+                  "    if (memcmp(fs_uuid, entry->boot_uuid, sizeof(fs_uuid)) != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "uuid");\n'
+                  "        return KSHIM_STORAGE_FORMAT;\n    }\n",
+              ),
+              (
+                  "                                  binding_bytes, sizeof(binding_bytes),\n"
+                  "                                  &actual, ctx->scratch,\n"
+                  "                                  ctx->scratch_bytes);\n"
+                  "        if (rc != 0)\n            return rc;\n",
+                  "                                  binding_bytes, sizeof(binding_bytes),\n"
+                  "                                  &actual, ctx->scratch,\n"
+                  "                                  ctx->scratch_bytes);\n"
+                  "        if (rc != 0) {\n"
+                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "b%d", rc);\n'
+                  "            return rc;\n        }\n",
+              ),
+              (
+                  "        if (actual != (size_t)KSHIM_DISK_BINDING_BYTES)\n            return KSHIM_STORAGE_FORMAT;\n",
+                  "        if (actual != (size_t)KSHIM_DISK_BINDING_BYTES) {\n"
+                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "bsz");\n'
+                  "            return KSHIM_STORAGE_FORMAT;\n        }\n",
+              ),
+              (
+                  "                              ctx->buffers, &ctx->manifest,\n"
+                  "                              ctx->scratch, ctx->scratch_bytes);\n"
+                  "    if (rc != 0)\n        return rc;\n",
+                  "                              ctx->buffers, &ctx->manifest,\n"
+                  "                              ctx->scratch, ctx->scratch_bytes);\n"
+                  "    if (rc != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "s%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
+          ])
+
+          if failures:
+              for rel, snippet in failures:
+                  print("NOT FOUND in %s: %r" % (rel, snippet), file=sys.stderr)
               sys.exit(1)
-          s = s.replace(old1, new1)
-
-          # 2) DiskLinux stage failure: report the stage return code
-          old2 = (
-              '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
-              "                           disk_stage_rc);\n"
-          )
-          new2 = old2 + (
-              "                    {\n"
-              "                        char rr[64];\n"
-              '                        snprintf(rr, sizeof rr, "m13:diskrc=%d", disk_stage_rc);\n'
-              "                        dt_probe_report((void *)(uintptr_t)device_tree_address, rr);\n"
-              "                    }\n"
-          )
-          if old2 not in s:
-              print("pattern 2 not found", file=sys.stderr)
-              sys.exit(1)
-          s = s.replace(old2, new2)
-
-          open(path, "w", encoding="utf-8").write(s)
-          print("patched main.c (2 spots)")
+          print("patched all diagnostic anchors")
           PY
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: export handoff and disk-stage reports into Android DT"
+          git commit -m "diag: granular disk-stage diagnostics"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -102,13 +191,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cat "$RUNNER_TEMP/edl-runtime/runtimes/SHA256SUMS"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag3.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag3.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag4.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag4.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag3
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag3.bin
+          name: kShimC-tb710fu-diag4
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag4.bin
           if-no-files-found: error
