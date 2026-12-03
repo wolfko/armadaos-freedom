@@ -1,9 +1,8 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
-# 官方 build_files/build-edl-runtime.sh + 一行诊断补丁：
-# 移交失败时把 m15 报告同时写进 ABL 交给 Android 的那份 DT，
-# 这样回退到 Android 后可以从 /sys/firmware/fdt 里读出来。
+# 官方 build_files/build-edl-runtime.sh 用 git archive HEAD 复制源码，
+# 所以诊断补丁必须先 commit 到本地 HEAD，才能在构建里生效。
 on:
   workflow_dispatch:
 
@@ -39,8 +38,9 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet kconfiglib
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: Patch main.c to export handoff report into Android DT
+      - name: Patch and commit diagnostic change
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import sys
           path = "devices/lenovo-tb323fu/boot/kshim-success-source/src/core/main.c"
@@ -61,6 +61,11 @@ jobs:
           open(path, "w", encoding="utf-8").write(s.replace(old, new))
           print("patched main.c")
           PY
+          git config user.email "ci@example.invalid"
+          git config user.name "ci"
+          git add -A
+          git commit -m "diag: export handoff report into Android DT"
+          git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
         run: |
@@ -76,12 +81,12 @@ jobs:
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
           cat "$RUNNER_TEMP/edl-runtime/runtimes/SHA256SUMS"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag2.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag2.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag.bin
+          name: kShimC-tb710fu-diag2
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag2.bin
           if-no-files-found: error
