@@ -1,6 +1,6 @@
 name: Build kShimC (TB710FU)
 
-# 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
+# 鎵嬪姩瑙﹀彂锛欰ctions -> Build kShimC (TB710FU) -> Run workflow
 on:
   workflow_dispatch:
 
@@ -125,7 +125,7 @@ jobs:
               ("            if(ssu)h->power.uncertain=0;\n            return KSHIM_UFS_SCSI;\n",
                "            if(ssu)h->power.uncertain=0;\n"
                "            if(!kshim_disk_detail[0])\n"
-               '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"scsi%d:k%d",rsp[7],(int)h->last_sense_key);\n'
+               '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"scsi%d:k%d:a%02x%02x",rsp[7],(int)h->last_sense_key,(unsigned)h->last_sense_asc,(unsigned)h->last_sense_ascq);\n'
                "            return KSHIM_UFS_SCSI;\n"),
           ])
 
@@ -138,7 +138,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: ufs transfer error detail"
+          git commit -m "diag: ufs sense asc/ascq detail"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -154,12 +154,13 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag8.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag8.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag9.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag9.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag8
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag8.bin
+          name: kShimC-tb710fu-diag9
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag9.bin
           if-no-files-found: error
+
