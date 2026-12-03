@@ -1,4 +1,4 @@
-﻿name: Build kShimC (TB710FU)
+name: Build kShimC (TB710FU)
 
 # 闂備礁缍婂褔顢栭崨顔藉弿闁冲搫鍟崰鍡涙煥閺囨浜鹃悷婊勬緲閸婂潡寮鍛瀻闁谎呮箿ions -> Build kShimC (TB710FU) -> Run workflow
 on:
@@ -159,7 +159,11 @@ jobs:
                "        snprintf(kshim_disk_detail, sizeof kshim_disk_detail,\n"
                '                 "h%02x%02x%02x%02x:r%08x", block[0], block[1], block[2], block[3],\n'
                "                 (unsigned)get32(block + 8));\n"
-               "        return KSHIM_STORAGE_FORMAT;\n    }\n"
+               "        return KSHIM_STORAGE_FORMAT;\n    }\n"),
+              ("    if (get64(block + 24) != 1 || get64(block + 32) != d->block_count - 1 ||\n"
+               "        zero(block + 56, 16) || !count || count > 256 ||\n"
+               "        entry_bytes < 128 || entry_bytes > 4096 || (entry_bytes & (entry_bytes - 1)))\n"
+               "        return KSHIM_STORAGE_FORMAT;\n",
                "    if (get64(block + 24) != 1 || get64(block + 32) != d->block_count - 1 ||\n"
                "        zero(block + 56, 16) || !count || count > 256 ||\n"
                "        entry_bytes < 128 || entry_bytes > 4096 || (entry_bytes & (entry_bytes - 1))) {\n"
