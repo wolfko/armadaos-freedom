@@ -1,8 +1,9 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
-# 直接调用仓库官方脚本 build_files/build-edl-runtime.sh，
-# 以带上 ARMADA_BOOT 支持（BearSSL + 公钥头），与 release 构建一致。
+# 官方 build_files/build-edl-runtime.sh + 一行诊断补丁：
+# 移交失败时把 m15 报告同时写进 ABL 交给 Android 的那份 DT，
+# 这样回退到 Android 后可以从 /sys/firmware/fdt 里读出来。
 on:
   workflow_dispatch:
 
@@ -38,6 +39,29 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet kconfiglib
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
+      - name: Patch main.c to export handoff report into Android DT
+        run: |
+          python3 - <<'PY'
+          import sys
+          path = "devices/lenovo-tb323fu/boot/kshim-success-source/src/core/main.c"
+          s = open(path, encoding="utf-8").read()
+          old = (
+              "                if (n > 0 && n < (int)sizeof(report))\n"
+              "                    dt_probe_report((void *)runtime_fdt, report);\n"
+          )
+          new = (
+              "                if (n > 0 && n < (int)sizeof(report)) {\n"
+              "                    dt_probe_report((void *)runtime_fdt, report);\n"
+              "                    dt_probe_report((void *)(uintptr_t)device_tree_address, report);\n"
+              "                }\n"
+          )
+          if old not in s:
+              print("pattern not found", file=sys.stderr)
+              sys.exit(1)
+          open(path, "w", encoding="utf-8").write(s.replace(old, new))
+          print("patched main.c")
+          PY
+
       - name: Build runtime with official EDL script
         run: |
           set -euo pipefail
@@ -52,12 +76,12 @@ jobs:
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
           cat "$RUNNER_TEMP/edl-runtime/runtimes/SHA256SUMS"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diskboot
-          path: ${{ runner.temp }}/kShimC-tb710fu.bin
+          name: kShimC-tb710fu-diag
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag.bin
           if-no-files-found: error
