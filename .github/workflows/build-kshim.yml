@@ -1,6 +1,6 @@
 name: Build kShimC (TB710FU)
 
-# 鎵嬪姩瑙﹀彂锛欰ctions -> Build kShimC (TB710FU) -> Run workflow
+# 閹靛濮╃憴锕€褰傞敍娆癱tions -> Build kShimC (TB710FU) -> Run workflow
 on:
   workflow_dispatch:
 
@@ -127,6 +127,15 @@ jobs:
                "            if(!kshim_disk_detail[0])\n"
                '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"scsi%d:k%d:a%02x%02x",rsp[7],(int)h->last_sense_key,(unsigned)h->last_sense_asc,(unsigned)h->last_sense_ascq);\n'
                "            return KSHIM_UFS_SCSI;\n"),
+              # use READ(10)/WRITE(10) instead of the optional READ(16)/WRITE(16)
+              ("        uint8_t cdb[16]={0};cdb[0]=write?0x8a:0x88;cdb[1]=write?8:0;\n"
+               "        be64(cdb+2,lba+i);be32(cdb+10,1);\n",
+               "        uint8_t cdb[16]={0};\n"
+               "        uint64_t v=lba+i;\n"
+               "        cdb[0]=write?0x2a:0x28;cdb[1]=0;\n"
+               "        cdb[2]=(uint8_t)(v>>24);cdb[3]=(uint8_t)(v>>16);\n"
+               "        cdb[4]=(uint8_t)(v>>8);cdb[5]=(uint8_t)v;\n"
+               "        cdb[6]=0;cdb[7]=0;cdb[8]=1;cdb[9]=0;\n"),
           ])
 
           if failures:
@@ -138,7 +147,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: ufs sense asc/ascq detail"
+          git commit -m "diag: read10/write10 + asc detail"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -154,13 +163,14 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag9.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag9.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag10.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag10.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag9
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag9.bin
+          name: kShimC-tb710fu-diag10
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag10.bin
           if-no-files-found: error
+
 
