@@ -1,8 +1,9 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
-# 官方 build_files/build-edl-runtime.sh 用 git archive HEAD 复制源码，
-# 所以诊断补丁必须先 commit 到本地 HEAD，才能在构建里生效。
+# 官方 build_files/build-edl-runtime.sh + 两处诊断补丁（必须 commit 后才进构建）：
+#   1) 移交失败时把 m15 报告也写进 ABL 交给 Android 的 DT；
+#   2) DiskLinux 阶段失败时把 disk_stage_rc 写进同一份 DT。
 on:
   workflow_dispatch:
 
@@ -38,33 +39,54 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet kconfiglib
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: Patch and commit diagnostic change
+      - name: Patch and commit diagnostic changes
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import sys
           path = "devices/lenovo-tb323fu/boot/kshim-success-source/src/core/main.c"
           s = open(path, encoding="utf-8").read()
-          old = (
+
+          # 1) memory handoff failure: also report into the Android DT
+          old1 = (
               "                if (n > 0 && n < (int)sizeof(report))\n"
               "                    dt_probe_report((void *)runtime_fdt, report);\n"
           )
-          new = (
+          new1 = (
               "                if (n > 0 && n < (int)sizeof(report)) {\n"
               "                    dt_probe_report((void *)runtime_fdt, report);\n"
               "                    dt_probe_report((void *)(uintptr_t)device_tree_address, report);\n"
               "                }\n"
           )
-          if old not in s:
-              print("pattern not found", file=sys.stderr)
+          if old1 not in s:
+              print("pattern 1 not found", file=sys.stderr)
               sys.exit(1)
-          open(path, "w", encoding="utf-8").write(s.replace(old, new))
-          print("patched main.c")
+          s = s.replace(old1, new1)
+
+          # 2) DiskLinux stage failure: report the stage return code
+          old2 = (
+              '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
+              "                           disk_stage_rc);\n"
+          )
+          new2 = old2 + (
+              "                    {\n"
+              "                        char rr[64];\n"
+              '                        snprintf(rr, sizeof rr, "m13:diskrc=%d", disk_stage_rc);\n'
+              "                        dt_probe_report((void *)(uintptr_t)device_tree_address, rr);\n"
+              "                    }\n"
+          )
+          if old2 not in s:
+              print("pattern 2 not found", file=sys.stderr)
+              sys.exit(1)
+          s = s.replace(old2, new2)
+
+          open(path, "w", encoding="utf-8").write(s)
+          print("patched main.c (2 spots)")
           PY
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: export handoff report into Android DT"
+          git commit -m "diag: export handoff and disk-stage reports into Android DT"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -81,12 +103,12 @@ jobs:
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
           cat "$RUNNER_TEMP/edl-runtime/runtimes/SHA256SUMS"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag2.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag2.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag3.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag3.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag2
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag2.bin
+          name: kShimC-tb710fu-diag3
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag3.bin
           if-no-files-found: error
