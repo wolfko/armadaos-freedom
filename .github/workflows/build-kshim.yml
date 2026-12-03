@@ -1,6 +1,6 @@
 name: Build kShimC (TB710FU)
 
-# 閹靛濮╃憴锕€褰傞敍娆癱tions -> Build kShimC (TB710FU) -> Run workflow
+# 闁归潧顑呮慨鈺冩喆閿曗偓瑜板倿鏁嶅▎鐧眛ions -> Build kShimC (TB710FU) -> Run workflow
 on:
   workflow_dispatch:
 
@@ -136,6 +136,15 @@ jobs:
                "        cdb[2]=(uint8_t)(v>>24);cdb[3]=(uint8_t)(v>>16);\n"
                "        cdb[4]=(uint8_t)(v>>8);cdb[5]=(uint8_t)v;\n"
                "        cdb[6]=0;cdb[7]=0;cdb[8]=1;cdb[9]=0;\n"),
+              # report the LUN geometry once, so a 512/4096 mismatch is visible
+              ("    uint64_t last=get64(data);uint32_t block_size=get32(data+8);\n"
+               "    if(last==UINT64_MAX||(block_size!=512&&block_size!=4096))\n"
+               "        return KSHIM_UFS_UNSUPPORTED;\n",
+               "    uint64_t last=get64(data);uint32_t block_size=get32(data+8);\n"
+               "    if(last==UINT64_MAX||(block_size!=512&&block_size!=4096))\n"
+               "        return KSHIM_UFS_UNSUPPORTED;\n"
+               "    if(!kshim_disk_detail[0])\n"
+               '        snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"bs%d:bc%llx",(int)block_size,(unsigned long long)(last+1));\n'),
           ])
 
           if failures:
@@ -147,7 +156,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: read10/write10 + asc detail"
+          git commit -m "diag: read10 + lun geometry"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -163,14 +172,15 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag10.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag10.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag11.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag11.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag10
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag10.bin
+          name: kShimC-tb710fu-diag11
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag11.bin
           if-no-files-found: error
+
 
 
