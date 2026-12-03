@@ -1,6 +1,6 @@
-name: Build kShimC (TB710FU)
+﻿name: Build kShimC (TB710FU)
 
-# 闂備礁缍婂褔顢栭崨顔藉弿闁冲搫鍟崰鍡涙煥閺囨浜鹃悷婊勬緲閸婂潡寮鍛瀻闁谎呮箿ions -> Build kShimC (TB710FU) -> Run workflow
+# 闂傚倷绀佺紞濠傤焽瑜旈、鏍川椤旇棄寮块梺鍐叉惈閸燁垶宕伴崱娑欑叆闁哄洦顨呮禍楣冩偡濠婂嫭绶查柛濠傛健瀵偄顓奸崨顏呯€婚梺璋庡懏绠縤ons -> Build kShimC (TB710FU) -> Run workflow
 on:
   workflow_dispatch:
 
@@ -18,9 +18,11 @@ jobs:
           ref: d7783a989900e87ccc2deea8183354f0dafdd064
 
       - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo timeout 150 apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=15 || exit 1
+          sudo timeout 300 apt-get install -y --no-install-recommends \
             git ca-certificates cmake ninja-build openssl \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             python3 python3-venv
@@ -207,6 +209,7 @@ jobs:
           name: kShimC-tb710fu-diag13
           path: ${{ runner.temp }}/kShimC-tb710fu-diag13.bin
           if-no-files-found: error
+
 
 
 
