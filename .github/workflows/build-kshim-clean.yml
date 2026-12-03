@@ -1,4 +1,4 @@
-name: Build kShimC (TB710FU) - clean READ10 fix
+name: Build kShimC (TB710FU) - final: READ10 + memory fix
 
 on:
   workflow_dispatch:
@@ -57,6 +57,17 @@ jobs:
               sys.exit(1)
           open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
           print("patched READ10/WRITE10")
+
+          # memory_total(): skip zero-size banks instead of reporting unknown
+          p2 = "devices/lenovo-tb323fu/boot/kshim-success-source/src/dt/device_info.c"
+          s2 = open(p2, encoding="utf-8").read()
+          o2 = "            if (!size)\n                return -1;\n"
+          n2 = "            if (!size)\n                continue;  /* skip zero-size DDR bank */\n"
+          if o2 not in s2:
+              print("memory pattern not found", file=sys.stderr)
+              sys.exit(1)
+          open(p2, "w", encoding="utf-8").write(s2.replace(o2, n2, 1))
+          print("patched memory_total")
           PY
           git config user.email "ci@example.invalid"
           git config user.name "ci"
@@ -76,12 +87,12 @@ jobs:
       - name: Show result
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-read10.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-read10.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-final.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-final.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-read10
-          path: ${{ runner.temp }}/kShimC-tb710fu-read10.bin
+          name: kShimC-tb710fu-final
+          path: ${{ runner.temp }}/kShimC-tb710fu-final.bin
           if-no-files-found: error
