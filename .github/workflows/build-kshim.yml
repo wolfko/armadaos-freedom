@@ -1,6 +1,6 @@
-name: Build kShimC (TB710FU)
+﻿name: Build kShimC (TB710FU)
 
-# 闁归潧顑呮慨鈺冩喆閿曗偓瑜板倿鏁嶅▎鐧眛ions -> Build kShimC (TB710FU) -> Run workflow
+# 闂佸綊娼ч鍛叏閳哄啯鍠嗛柨鏇楀亾鐟滄澘鍊块弫宥呪枎閻х湜ions -> Build kShimC (TB710FU) -> Run workflow
 on:
   workflow_dispatch:
 
@@ -147,6 +147,22 @@ jobs:
                '        snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"bs%d:bc%llx",(int)block_size,(unsigned long long)(last+1));\n'),
           ])
 
+          # report what LBA1 actually contains when the GPT header check fails
+          patch("src/core/storage_block.c", [
+              ('#include "storage_block.h"\n',
+               '#include "storage_block.h"\n#include <stdio.h>\nextern char kshim_disk_detail[40];\n'),
+              ("    if (!same(block, (const uint8_t *)\"EFI PART\", 8) ||\n"
+               "        get32(block + 8) != 0x00010000 || get32(block + 20))\n"
+               "        return KSHIM_STORAGE_FORMAT;\n",
+               "    if (!same(block, (const uint8_t *)\"EFI PART\", 8) ||\n"
+               "        get32(block + 8) != 0x00010000 || get32(block + 20)) {\n"
+               "        if (!kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail,\n'
+               '                     "h%02x%02x%02x%02x:r%08x", block[0], block[1], block[2], block[3],\n'
+               "                     (unsigned)get32(block + 8));\n"
+               "        return KSHIM_STORAGE_FORMAT;\n    }\n"),
+          ])
+
           if failures:
               for rel, snippet in failures:
                   print("NOT FOUND in %s: %r" % (rel, snippet), file=sys.stderr)
@@ -156,7 +172,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: read10 + lun geometry"
+          git commit -m "diag: read10 + gpt header bytes"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -172,15 +188,16 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag11.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag11.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag12.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag12.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag11
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag11.bin
+          name: kShimC-tb710fu-diag12
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag12.bin
           if-no-files-found: error
+
 
 
 
