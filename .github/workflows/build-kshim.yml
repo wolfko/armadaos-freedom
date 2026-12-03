@@ -1,6 +1,8 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
+# 直接调用仓库官方脚本 build_files/build-edl-runtime.sh，
+# 以带上 ARMADA_BOOT 支持（BearSSL + 公钥头），与 release 构建一致。
 on:
   workflow_dispatch:
 
@@ -25,105 +27,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git ca-certificates cmake ninja-build \
+            git ca-certificates cmake ninja-build openssl \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             python3 python3-venv
 
       - name: Prepare genconfig
         run: |
           set -euo pipefail
-          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
-          python3 -m venv "$K/build/venv"
-          "$K/build/venv/bin/pip" install --quiet kconfiglib
-          echo "$K/build/venv/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet kconfiglib
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: Restore pinned dependencies
+      - name: Build runtime with official EDL script
         run: |
           set -euo pipefail
-          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
-          checkout() {
-            url="$1"
-            sha="$2"
-            dest="$3"
-            git init --quiet "$dest"
-            git -C "$dest" remote add origin "$url"
-            git -C "$dest" fetch --quiet --depth=1 origin "$sha"
-            git -C "$dest" checkout --quiet --detach FETCH_HEAD
-            actual="$(git -C "$dest" rev-parse HEAD)"
-            if [ "$actual" != "$sha" ]; then
-              echo "error: $dest is at $actual, expected $sha" >&2
-              exit 1
-            fi
-          }
-          checkout https://github.com/Project-Aloha/CrDK \
-            b6c3335136b7f6b28271917de11e8f11982975fc "$K/lib/CrDK"
-          checkout https://github.com/picolibc/picolibc \
-            f7edb0869e64b9d687f46961adeef7154921fe92 "$K/lib/picolibc"
-          checkout https://github.com/lvgl/lvgl \
-            7f07a129e8d77f4984fff8e623fd5be18ff42e74 "$K/third_party/lvgl"
+          bash build_files/build-edl-runtime.sh \
+            --source "$GITHUB_WORKSPACE" \
+            --work "$RUNNER_TEMP/edl-runtime" \
+            --model TB710FU \
+            --jobs 4
 
-      - name: Restore libfdt
+      - name: Show result
         run: |
           set -euo pipefail
-          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
-          dep="$K/build/dependency-sources/kShimC"
-          git init --quiet "$dep"
-          git -C "$dep" remote add origin https://github.com/sunflower2333/kShimC
-          git -C "$dep" fetch --quiet --depth=1 origin \
-            82ce6eaa10c36e64cfd3f16799172d854f9a955b
-          git -C "$dep" checkout --quiet --detach FETCH_HEAD
-          git -C "$dep" archive \
-            82ce6eaa10c36e64cfd3f16799172d854f9a955b lib/libfdt | tar -x -C "$K"
-          sed -i '/^#include <stdint.h>$/a #include <stdlib.h>' \
-            "$K/lib/libfdt/include/libfdt_env.h"
-          cd "$K"
-          printf '%s  %s\n' \
-            132cb14b8f0b323e5701d4bfcb0ebba4b1f35726bfdfa6739f18ad638d20e582 \
-            lib/libfdt/include/libfdt_env.h | sha256sum -c -
-
-      - name: Normalize CrDK patch line endings
-        run: |
-          set -euo pipefail
-          K="$GITHUB_WORKSPACE/devices/lenovo-tb323fu/boot/kshim-success-source"
-          sed -i 's/\r$//' "$K/ports/crdk/patches/"*.patch
-
-      # TB710FU 8GB: ABL 的 memory 列表里有一个 size=0 的项，
-      # memory_total() 遇到它就整体判未知。这里跳过该项。
-      - name: Apply zero-size memory fix
-        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
-        run: |
-          python3 - <<'PY'
-          import sys
-          path = "src/dt/device_info.c"
-          s = open(path, encoding="utf-8").read()
-          old = "            if (!size)\n                return -1;\n"
-          new = "            if (!size)\n                continue;  /* TB710FU: skip zero-size DDR bank */\n"
-          if old not in s:
-              print("pattern not found", file=sys.stderr)
-              sys.exit(1)
-          open(path, "w", encoding="utf-8").write(s.replace(old, new))
-          print("patched device_info.c")
-          PY
-
-      - name: Build runtime
-        working-directory: devices/lenovo-tb323fu/boot/kshim-success-source
-        run: |
-          set -euo pipefail
-          if ! python3 tools/build_runtime.py \
-              --config configs/tb710fu_android_defconfig --out build/tb710fu --jobs 4; then
-            echo "=== build failed; showing logs ==="
-            find build -maxdepth 3 -name '*.log' -print -exec tail -n 120 {} \; || true
-            exit 1
-          fi
-          ls -l build/tb710fu
-          size=$(stat -c %s build/tb710fu/kShimC.bin)
-          echo "kShimC.bin size: $size"
-          test "$size" = "4194304"
-          sha256sum build/tb710fu/kShimC.bin
+          ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
+          cat "$RUNNER_TEMP/edl-runtime/runtimes/SHA256SUMS"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-1129-patched
-          path: devices/lenovo-tb323fu/boot/kshim-success-source/build/tb710fu/kShimC.bin
+          name: kShimC-tb710fu-diskboot
+          path: ${{ runner.temp }}/kShimC-tb710fu.bin
           if-no-files-found: error
