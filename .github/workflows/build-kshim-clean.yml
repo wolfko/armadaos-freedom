@@ -1,0 +1,87 @@
+name: Build kShimC (TB710FU) - clean READ10 fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build kShimC runtime for TB710FU
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source (20261129.d7783a9)
+        uses: actions/checkout@v4
+        with:
+          ref: d7783a989900e87ccc2deea8183354f0dafdd064
+
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo timeout 150 apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=15 || exit 1
+          sudo timeout 300 apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build openssl \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            python3 python3-venv
+
+      - name: Prepare genconfig
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet kconfiglib
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Patch READ(10)/WRITE(10) and commit
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          path = "devices/lenovo-tb323fu/boot/kshim-success-source/src/drivers/storage_ufs.c"
+          s = open(path, encoding="utf-8").read()
+          old = (
+              "        uint8_t cdb[16]={0};cdb[0]=write?0x8a:0x88;cdb[1]=write?8:0;\n"
+              "        be64(cdb+2,lba+i);be32(cdb+10,1);\n"
+          )
+          new = (
+              "        uint8_t cdb[16]={0};\n"
+              "        uint64_t v=lba+i;\n"
+              "        cdb[0]=write?0x2a:0x28;cdb[1]=0;\n"
+              "        cdb[2]=(uint8_t)(v>>24);cdb[3]=(uint8_t)(v>>16);\n"
+              "        cdb[4]=(uint8_t)(v>>8);cdb[5]=(uint8_t)v;\n"
+              "        cdb[6]=0;cdb[7]=0;cdb[8]=1;cdb[9]=0;\n"
+          )
+          if old not in s:
+              print("pattern not found", file=sys.stderr)
+              sys.exit(1)
+          open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          print("patched READ10/WRITE10")
+          PY
+          git config user.email "ci@example.invalid"
+          git config user.name "ci"
+          git add -A
+          git commit -m "fix(tb710fu): use READ(10)/WRITE(10) for UFS transfers"
+          git show --stat --oneline HEAD
+
+      - name: Build runtime with official EDL script
+        run: |
+          set -euo pipefail
+          bash build_files/build-edl-runtime.sh \
+            --source "$GITHUB_WORKSPACE" \
+            --work "$RUNNER_TEMP/edl-runtime" \
+            --model TB710FU \
+            --jobs 4
+
+      - name: Show result
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-read10.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-read10.bin"
+
+      - name: Upload kShimC.bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: kShimC-tb710fu-read10
+          path: ${{ runner.temp }}/kShimC-tb710fu-read10.bin
+          if-no-files-found: error
