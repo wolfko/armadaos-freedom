@@ -1,8 +1,6 @@
 name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
-# 官方 build_files/build-edl-runtime.sh + 诊断补丁（必须 commit 后才进构建）。
-# 报告最终形态： androidboot.kshim_probe=m13:rc=<码>:<子步骤>
 on:
   workflow_dispatch:
 
@@ -52,7 +50,15 @@ jobs:
                   s = s.replace(old, new, 1)
               open(path, "w", encoding="utf-8").write(s)
 
-          # ---- main.c -------------------------------------------------
+          # detail buffer lives in boot_disk_stage.c
+          patch("src/arch/arm64/boot_disk_stage.c", [
+              (
+                  '#include <libfdt.h>\n',
+                  '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n',
+              ),
+          ])
+
+          # main.c: report rc + detail through the DT probe slot
           patch("src/core/main.c", [
               (
                   "extern unsigned char __image_start_address__[];\n",
@@ -73,135 +79,33 @@ jobs:
               ),
           ])
 
-          # ---- boot_disk_stage.c --------------------------------------
-          patch("src/arch/arm64/boot_disk_stage.c", [
+          # storage_settings_native.c: report the board gate
+          patch("src/arch/arm64/storage_settings_native.c", [
               (
-                  '#include <libfdt.h>\n',
-                  '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n',
-              ),
-              # place_verified_dtb: dt_validate
-              (
-                  "    int rc = dt_validate(verified_dtb, dtb_bytes);\n    if (rc != 0)\n        return rc;\n",
-                  "    int rc = dt_validate(verified_dtb, dtb_bytes);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pv%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              # place_verified_dtb: dt_reservations + find_memory
-              (
-                  "    rc = dt_reservations(verified_dtb, exclusions + ctx->excluded_count,\n"
-                  "                         no_map, 128 - ctx->excluded_count, &signed_count);\n"
-                  "    if (rc != 0)\n        return rc;\n",
-                  "    rc = dt_reservations(verified_dtb, exclusions + ctx->excluded_count,\n"
-                  "                         no_map, 128 - ctx->excluded_count, &signed_count);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pr%d", rc);\n'
-                  "        return rc;\n    }\n",
+                  "#include <storage_settings_native.h>\n",
+                  "#include <storage_settings_native.h>\n#include <stdio.h>\nextern char kshim_disk_detail[40];\n",
               ),
               (
-                  "    if (rc != 0)\n        return rc;\n\n    buffers->kernel = (void *)(uintptr_t)(base + KSHIM_KERNEL_OFFSET);\n",
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pm%d", rc);\n'
-                  "        return rc;\n    }\n\n"
-                  "    buffers->kernel = (void *)(uintptr_t)(base + KSHIM_KERNEL_OFFSET);\n",
-              ),
-              # stage: native_read (do not clobber an existing detail)
-              (
-                  "    if (rc != 0)\n        return rc;\n\n    struct kshim_disk_boot_image staged;\n",
-                  "    if (rc != 0) {\n"
-                  "        if (!kshim_disk_detail[0])\n"
-                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "n%d", rc);\n'
-                  "        return rc;\n    }\n\n    struct kshim_disk_boot_image staged;\n",
-              ),
-              # stage: prepare_kernel
-              (
-                  "                                   &staged.kernel_start, &staged.kernel_bytes);\n    if (rc != 0)\n        return rc;\n",
-                  "                                   &staged.kernel_start, &staged.kernel_bytes);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "k%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              # stage: dtb validate
-              (
-                  "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n    if (rc != 0)\n        return rc;\n",
-                  "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "d%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              # stage: commit check
-              (
-                  "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0)\n        return -FDT_ERR_BADVALUE;\n",
-                  "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "cm");\n'
-                  "        return -FDT_ERR_BADVALUE;\n    }\n",
+                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board))return KSHIM_UFS_UNSUPPORTED;\n",
+                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board)){\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "bd%d", (int)Backend.board);\n'
+                  "        return KSHIM_UFS_UNSUPPORTED;\n    }\n",
               ),
           ])
 
-          # ---- boot_disk_native.c -------------------------------------
-          patch("src/arch/arm64/boot_disk_native.c", [
+          # storage_ufs_settings.c: report settings source and load status
+          patch("src/drivers/storage_ufs_settings.c", [
               (
-                  '#include "boot_ext4.h"\n',
-                  '#include "boot_ext4.h"\n#include <stdio.h>\n\nextern char kshim_disk_detail[40];\n',
+                  "#include <storage_ufs_settings.h>\n#include <string.h>\n",
+                  "#include <storage_ufs_settings.h>\n#include <string.h>\n#include <stdio.h>\n"
+                  "extern char kshim_disk_detail[40];\n",
               ),
               (
-                  "    rc = kshim_gpt_find_linux_boot(dev, part, scratch, scratch_bytes);\n"
-                  "    if (rc != KSHIM_STORAGE_OK)\n        return rc;\n",
-                  "    rc = kshim_gpt_find_linux_boot(dev, part, scratch, scratch_bytes);\n"
-                  "    if (rc != KSHIM_STORAGE_OK) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "g%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              (
-                  "    rc = kshim_ext4_read_uuid(dev, part, fs_uuid, scratch, scratch_bytes);\n"
-                  "    if (rc != 0)\n        return rc;\n",
-                  "    rc = kshim_ext4_read_uuid(dev, part, fs_uuid, scratch, scratch_bytes);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "x%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              (
-                  "    if (memcmp(fs_uuid, entry->boot_uuid, sizeof(fs_uuid)) != 0)\n        return KSHIM_STORAGE_FORMAT;\n",
-                  "    if (memcmp(fs_uuid, entry->boot_uuid, sizeof(fs_uuid)) != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "uuid");\n'
-                  "        return KSHIM_STORAGE_FORMAT;\n    }\n",
-              ),
-              (
-                  "                                  binding_bytes, sizeof(binding_bytes),\n"
-                  "                                  &actual, ctx->scratch,\n"
-                  "                                  ctx->scratch_bytes);\n"
-                  "        if (rc != 0)\n            return rc;\n",
-                  "                                  binding_bytes, sizeof(binding_bytes),\n"
-                  "                                  &actual, ctx->scratch,\n"
-                  "                                  ctx->scratch_bytes);\n"
-                  "        if (rc != 0) {\n"
-                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "b%d", rc);\n'
-                  "            return rc;\n        }\n",
-              ),
-              (
-                  "        if (actual != (size_t)KSHIM_DISK_BINDING_BYTES)\n            return KSHIM_STORAGE_FORMAT;\n",
-                  "        if (actual != (size_t)KSHIM_DISK_BINDING_BYTES) {\n"
-                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "bsz");\n'
-                  "            return KSHIM_STORAGE_FORMAT;\n        }\n",
-              ),
-              (
-                  "                              ctx->buffers, &ctx->manifest,\n"
-                  "                              ctx->scratch, ctx->scratch_bytes);\n"
-                  "    if (rc != 0)\n        return rc;\n",
-                  "                              ctx->buffers, &ctx->manifest,\n"
-                  "                              ctx->scratch, ctx->scratch_bytes);\n"
-                  "    if (rc != 0) {\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "s%d", rc);\n'
-                  "        return rc;\n    }\n",
-              ),
-              (
-                  "    rc = storage_settings_native_read_boot(kshim_boot_native_reader, &ctx);\n"
-                  "    if (rc != 0) {\n        /* Controller release or callback failure: do not publish. */\n        return rc;\n    }\n",
-                  "    rc = storage_settings_native_read_boot(kshim_boot_native_reader, &ctx);\n"
-                  "    if (rc != 0) {\n"
-                  "        if (!kshim_disk_detail[0])\n"
-                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "ss%d", rc);\n'
-                  "        return rc;\n    }\n",
+                  "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n\tr = begin_config(b, false, &current);\n",
+                  "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n"
+                  '\tsnprintf(kshim_disk_detail, sizeof kshim_disk_detail, "src%d:ld%d",\n'
+                  "\t         (int)b->settings.source, (int)b->load_status);\n"
+                  "\tr = begin_config(b, false, &current);\n",
               ),
           ])
 
@@ -214,7 +118,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: granular disk placement diagnostics"
+          git commit -m "diag: report settings source and load status"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -230,12 +134,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag5.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag5.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag6.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag6.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag5
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag5.bin
+          name: kShimC-tb710fu-diag6
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag6.bin
           if-no-files-found: error
