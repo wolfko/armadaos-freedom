@@ -50,90 +50,83 @@ jobs:
                   s = s.replace(old, new, 1)
               open(path, "w", encoding="utf-8").write(s)
 
-          # detail buffer
+          # detail buffer + report channel (same as before)
           patch("src/arch/arm64/boot_disk_stage.c", [
-              (
-                  '#include <libfdt.h>\n',
-                  '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n',
-              ),
+              ('#include <libfdt.h>\n',
+               '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n'),
           ])
-
-          # report from main.c
           patch("src/core/main.c", [
-              (
-                  "extern unsigned char __image_start_address__[];\n",
-                  "extern unsigned char __image_start_address__[];\n"
-                  "extern char kshim_disk_detail[40];\n",
-              ),
-              (
-                  '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
-                  "                           disk_stage_rc);\n",
-                  '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
-                  "                           disk_stage_rc);\n"
-                  "                    {\n"
-                  "                        char rr[80];\n"
-                  '                        snprintf(rr, sizeof rr, "m13:rc=%d:%s",\n'
-                  "                                 disk_stage_rc, kshim_disk_detail);\n"
-                  "                        dt_probe_report((void *)(uintptr_t)device_tree_address, rr);\n"
-                  "                    }\n",
-              ),
+              ("extern unsigned char __image_start_address__[];\n",
+               "extern unsigned char __image_start_address__[];\n"
+               "extern char kshim_disk_detail[40];\n"),
+              ('                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
+               "                           disk_stage_rc);\n",
+               '                    printf("DiskLinux stage failed (%d); falling back\\n",\n'
+               "                           disk_stage_rc);\n"
+               "                    {\n"
+               "                        char rr[80];\n"
+               '                        snprintf(rr, sizeof rr, "m13:rc=%d:%s",\n'
+               "                                 disk_stage_rc, kshim_disk_detail);\n"
+               "                        dt_probe_report((void *)(uintptr_t)device_tree_address, rr);\n"
+               "                    }\n"),
           ])
 
-          # settings layer: record which step failed
+          # settings layer: record step but never clobber an earlier detail
           patch("src/core/storage_settings.c", [
-              (
-                  "#include <storage_settings.h>\n#include <string.h>\n",
-                  "#include <storage_settings.h>\n#include <string.h>\n#include <stdio.h>\n"
-                  "extern char kshim_disk_detail[40];\n",
-              ),
-              (
-                  "        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
-                  "        if(m->status)continue;\n",
-                  "        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
-                  "        if(m->status){\n"
-                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"g%d:n%d",m->status,(int)n);\n'
-                  "            continue;\n        }\n",
-              ),
-              (
-                  "        if(m->status)continue;\n"
-                  "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n",
-                  "        if(m->status){\n"
-                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"c%d:n%d",m->status,(int)n);\n'
-                  "            continue;\n        }\n"
-                  "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n"
-                  "        if(m->status)\n"
-                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"l%d:n%d",m->status,(int)n);\n',
-              ),
+              ("#include <storage_settings.h>\n#include <string.h>\n",
+               "#include <storage_settings.h>\n#include <string.h>\n#include <stdio.h>\n"
+               "extern char kshim_disk_detail[40];\n"),
+              ("        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
+               "        if(m->status)continue;\n",
+               "        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
+               "        if(m->status){\n"
+               "            if(!kshim_disk_detail[0])\n"
+               '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"g%d:n%d",m->status,(int)n);\n'
+               "            continue;\n        }\n"),
+              ("        if(m->status)continue;\n"
+               "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n",
+               "        if(m->status){\n"
+               "            if(!kshim_disk_detail[0])\n"
+               '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"c%d:n%d",m->status,(int)n);\n'
+               "            continue;\n        }\n"
+               "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n"
+               "        if(m->status && !kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"l%d:n%d",m->status,(int)n);\n'),
           ])
 
-          # read_boot must not overwrite the more specific detail
-          patch("src/arch/arm64/storage_settings_native.c", [
-              (
-                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board))return KSHIM_UFS_UNSUPPORTED;\n",
-                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board)){\n"
-                  '        if(!kshim_disk_detail[0]) snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"bd%d",(int)Backend.board);\n'
-                  "        return KSHIM_UFS_UNSUPPORTED;\n    }\n",
-              ),
-              (
-                  "#include <storage_settings_native.h>\n",
-                  "#include <storage_settings_native.h>\n#include <stdio.h>\nextern char kshim_disk_detail[40];\n",
-              ),
-          ])
-
-          patch("src/drivers/storage_ufs_settings.c", [
-              (
-                  "#include <storage_ufs_settings.h>\n#include <string.h>\n",
-                  "#include <storage_ufs_settings.h>\n#include <string.h>\n#include <stdio.h>\n"
-                  "extern char kshim_disk_detail[40];\n",
-              ),
-              (
-                  "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n\tr = begin_config(b, false, &current);\n",
-                  "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n"
-                  "\tif (!kshim_disk_detail[0])\n"
-                  '\t\tsnprintf(kshim_disk_detail, sizeof kshim_disk_detail, "src%d:ld%d",\n'
-                  "\t\t         (int)b->settings.source, (int)b->load_status);\n"
-                  "\tr = begin_config(b, false, &current);\n",
-              ),
+          # UFS driver: record the real transfer error
+          patch("src/drivers/storage_ufs.c", [
+              ("#include <storage_ufs.h>\n#include <string.h>\n",
+               "#include <storage_ufs.h>\n#include <string.h>\n#include <stdio.h>\n"
+               "extern char kshim_disk_detail[40];\n"),
+              ("    else rc=wait_clear(h,DOORBELL,1);\n    if(rc)return rc;\n",
+               "    else rc=wait_clear(h,DOORBELL,1);\n"
+               "    if(rc){\n"
+               "        if(!kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"to%d",rc);\n'
+               "        return rc;\n    }\n"),
+              ("    if(status&ERRORS)return KSHIM_STORAGE_IO;\n",
+               "    if(status&ERRORS){\n"
+               "        if(!kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"is%x",status);\n'
+               "        return KSHIM_STORAGE_IO;\n    }\n"),
+              ("    if((t[8]&15)!=0)return KSHIM_STORAGE_IO;\n",
+               "    if((t[8]&15)!=0){\n"
+               "        if(!kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"ocs%d",(int)(t[8]&15));\n'
+               "        return KSHIM_STORAGE_IO;\n    }\n"),
+              ("    if(rsp[0]!=(uint8_t)(kind+0x20)||rsp[3]!=0||rsp[2]!=lun||rsp[8]!=0||\n"
+               "       (rsp[6]&&(kind!=1||rsp[6]!=1||!rsp[7])))return KSHIM_UFS_RESPONSE;\n",
+               "    if(rsp[0]!=(uint8_t)(kind+0x20)||rsp[3]!=0||rsp[2]!=lun||rsp[8]!=0||\n"
+               "       (rsp[6]&&(kind!=1||rsp[6]!=1||!rsp[7]))){\n"
+               "        if(!kshim_disk_detail[0])\n"
+               '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"rsp%d:%d",rsp[0],rsp[6]);\n'
+               "        return KSHIM_UFS_RESPONSE;\n    }\n"),
+              ("            if(ssu)h->power.uncertain=0;\n            return KSHIM_UFS_SCSI;\n",
+               "            if(ssu)h->power.uncertain=0;\n"
+               "            if(!kshim_disk_detail[0])\n"
+               '                snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"scsi%d:k%d",rsp[7],(int)h->last_sense_key);\n'
+               "            return KSHIM_UFS_SCSI;\n"),
           ])
 
           if failures:
@@ -145,7 +138,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: settings medium step codes"
+          git commit -m "diag: ufs transfer error detail"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -161,12 +154,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag7.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag7.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag8.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag8.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag7
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag7.bin
+          name: kShimC-tb710fu-diag8
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag8.bin
           if-no-files-found: error
