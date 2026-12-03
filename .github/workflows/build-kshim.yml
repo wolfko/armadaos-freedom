@@ -2,6 +2,7 @@ name: Build kShimC (TB710FU)
 
 # 手动触发：Actions -> Build kShimC (TB710FU) -> Run workflow
 # 官方 build_files/build-edl-runtime.sh + 诊断补丁（必须 commit 后才进构建）。
+# 报告最终形态： androidboot.kshim_probe=m13:rc=<码>:<子步骤>
 on:
   workflow_dispatch:
 
@@ -17,9 +18,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: d7783a989900e87ccc2deea8183354f0dafdd064
-
-      - name: Show checked out revision
-        run: git log -1 --format='%H %ad %s'
 
       - name: Install dependencies
         run: |
@@ -49,12 +47,12 @@ jobs:
               s = open(path, encoding="utf-8").read()
               for old, new in pairs:
                   if old not in s:
-                      failures.append((rel, old[:60]))
+                      failures.append((rel, old[:70]))
                       continue
                   s = s.replace(old, new, 1)
               open(path, "w", encoding="utf-8").write(s)
 
-          # ---- main.c: report m13 with sub-stage detail ------------------
+          # ---- main.c -------------------------------------------------
           patch("src/core/main.c", [
               (
                   "extern unsigned char __image_start_address__[];\n",
@@ -75,45 +73,72 @@ jobs:
               ),
           ])
 
-          # ---- boot_disk_stage.c: record which step failed --------------
+          # ---- boot_disk_stage.c --------------------------------------
           patch("src/arch/arm64/boot_disk_stage.c", [
               (
                   '#include <libfdt.h>\n',
                   '#include <libfdt.h>\n#include <stdio.h>\n\nchar kshim_disk_detail[40] = "";\n',
               ),
+              # place_verified_dtb: dt_validate
+              (
+                  "    int rc = dt_validate(verified_dtb, dtb_bytes);\n    if (rc != 0)\n        return rc;\n",
+                  "    int rc = dt_validate(verified_dtb, dtb_bytes);\n"
+                  "    if (rc != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pv%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
+              # place_verified_dtb: dt_reservations + find_memory
+              (
+                  "    rc = dt_reservations(verified_dtb, exclusions + ctx->excluded_count,\n"
+                  "                         no_map, 128 - ctx->excluded_count, &signed_count);\n"
+                  "    if (rc != 0)\n        return rc;\n",
+                  "    rc = dt_reservations(verified_dtb, exclusions + ctx->excluded_count,\n"
+                  "                         no_map, 128 - ctx->excluded_count, &signed_count);\n"
+                  "    if (rc != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pr%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
+              (
+                  "    if (rc != 0)\n        return rc;\n\n    buffers->kernel = (void *)(uintptr_t)(base + KSHIM_KERNEL_OFFSET);\n",
+                  "    if (rc != 0) {\n"
+                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "pm%d", rc);\n'
+                  "        return rc;\n    }\n\n"
+                  "    buffers->kernel = (void *)(uintptr_t)(base + KSHIM_KERNEL_OFFSET);\n",
+              ),
+              # stage: native_read (do not clobber an existing detail)
               (
                   "    if (rc != 0)\n        return rc;\n\n    struct kshim_disk_boot_image staged;\n",
-                  '    if (rc != 0) {\n'
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "n%d", rc);\n'
-                  "        return rc;\n"
-                  "    }\n\n    struct kshim_disk_boot_image staged;\n",
+                  "    if (rc != 0) {\n"
+                  "        if (!kshim_disk_detail[0])\n"
+                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "n%d", rc);\n'
+                  "        return rc;\n    }\n\n    struct kshim_disk_boot_image staged;\n",
               ),
+              # stage: prepare_kernel
               (
                   "                                   &staged.kernel_start, &staged.kernel_bytes);\n    if (rc != 0)\n        return rc;\n",
                   "                                   &staged.kernel_start, &staged.kernel_bytes);\n"
-                  '    if (rc != 0) {\n'
+                  "    if (rc != 0) {\n"
                   '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "k%d", rc);\n'
-                  "        return rc;\n"
-                  "    }\n",
+                  "        return rc;\n    }\n",
               ),
+              # stage: dtb validate
               (
                   "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n    if (rc != 0)\n        return rc;\n",
                   "    rc = dt_validate(buffers.dtb, manifest.dtb_bytes);\n"
-                  '    if (rc != 0) {\n'
+                  "    if (rc != 0) {\n"
                   '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "d%d", rc);\n'
-                  "        return rc;\n"
-                  "    }\n",
+                  "        return rc;\n    }\n",
               ),
+              # stage: commit check
               (
                   "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0)\n        return -FDT_ERR_BADVALUE;\n",
                   "        memcmp(release_commit, binding.commit, sizeof(binding.commit)) != 0) {\n"
                   '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "cm");\n'
-                  "        return -FDT_ERR_BADVALUE;\n"
-                  "    }\n",
+                  "        return -FDT_ERR_BADVALUE;\n    }\n",
               ),
           ])
 
-          # ---- boot_disk_native.c: sub-step codes -----------------------
+          # ---- boot_disk_native.c -------------------------------------
           patch("src/arch/arm64/boot_disk_native.c", [
               (
                   '#include "boot_ext4.h"\n',
@@ -169,6 +194,15 @@ jobs:
                   '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "s%d", rc);\n'
                   "        return rc;\n    }\n",
               ),
+              (
+                  "    rc = storage_settings_native_read_boot(kshim_boot_native_reader, &ctx);\n"
+                  "    if (rc != 0) {\n        /* Controller release or callback failure: do not publish. */\n        return rc;\n    }\n",
+                  "    rc = storage_settings_native_read_boot(kshim_boot_native_reader, &ctx);\n"
+                  "    if (rc != 0) {\n"
+                  "        if (!kshim_disk_detail[0])\n"
+                  '            snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "ss%d", rc);\n'
+                  "        return rc;\n    }\n",
+              ),
           ])
 
           if failures:
@@ -180,7 +214,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: granular disk-stage diagnostics"
+          git commit -m "diag: granular disk placement diagnostics"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -196,12 +230,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag4.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag4.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag5.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag5.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag4
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag4.bin
+          name: kShimC-tb710fu-diag5
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag5.bin
           if-no-files-found: error
