@@ -50,7 +50,7 @@ jobs:
                   s = s.replace(old, new, 1)
               open(path, "w", encoding="utf-8").write(s)
 
-          # detail buffer lives in boot_disk_stage.c
+          # detail buffer
           patch("src/arch/arm64/boot_disk_stage.c", [
               (
                   '#include <libfdt.h>\n',
@@ -58,7 +58,7 @@ jobs:
               ),
           ])
 
-          # main.c: report rc + detail through the DT probe slot
+          # report from main.c
           patch("src/core/main.c", [
               (
                   "extern unsigned char __image_start_address__[];\n",
@@ -79,21 +79,47 @@ jobs:
               ),
           ])
 
-          # storage_settings_native.c: report the board gate
+          # settings layer: record which step failed
+          patch("src/core/storage_settings.c", [
+              (
+                  "#include <storage_settings.h>\n#include <string.h>\n",
+                  "#include <storage_settings.h>\n#include <string.h>\n#include <stdio.h>\n"
+                  "extern char kshim_disk_detail[40];\n",
+              ),
+              (
+                  "        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
+                  "        if(m->status)continue;\n",
+                  "        m->status=kshim_gpt_find_backup(devices[n],&partition,m->scratch,sizeof(m->scratch));\n"
+                  "        if(m->status){\n"
+                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"g%d:n%d",m->status,(int)n);\n'
+                  "            continue;\n        }\n",
+              ),
+              (
+                  "        if(m->status)continue;\n"
+                  "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n",
+                  "        if(m->status){\n"
+                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"c%d:n%d",m->status,(int)n);\n'
+                  "            continue;\n        }\n"
+                  "        m->status=kshim_config_load(&m->config,&values[n],&sequence[n]);\n"
+                  "        if(m->status)\n"
+                  '            snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"l%d:n%d",m->status,(int)n);\n',
+              ),
+          ])
+
+          # read_boot must not overwrite the more specific detail
           patch("src/arch/arm64/storage_settings_native.c", [
+              (
+                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board))return KSHIM_UFS_UNSUPPORTED;\n",
+                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board)){\n"
+                  '        if(!kshim_disk_detail[0]) snprintf(kshim_disk_detail,sizeof kshim_disk_detail,"bd%d",(int)Backend.board);\n'
+                  "        return KSHIM_UFS_UNSUPPORTED;\n    }\n",
+              ),
               (
                   "#include <storage_settings_native.h>\n",
                   "#include <storage_settings_native.h>\n#include <stdio.h>\nextern char kshim_disk_detail[40];\n",
               ),
-              (
-                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board))return KSHIM_UFS_UNSUPPORTED;\n",
-                  "    if(!device_board_has_disk_boot((enum device_board)Backend.board)){\n"
-                  '        snprintf(kshim_disk_detail, sizeof kshim_disk_detail, "bd%d", (int)Backend.board);\n'
-                  "        return KSHIM_UFS_UNSUPPORTED;\n    }\n",
-              ),
           ])
 
-          # storage_ufs_settings.c: report settings source and load status
           patch("src/drivers/storage_ufs_settings.c", [
               (
                   "#include <storage_ufs_settings.h>\n#include <string.h>\n",
@@ -103,8 +129,9 @@ jobs:
               (
                   "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n\tr = begin_config(b, false, &current);\n",
                   "\tif (!b || !b->preflight || !reader)\n\t\treturn -1;\n\n"
-                  '\tsnprintf(kshim_disk_detail, sizeof kshim_disk_detail, "src%d:ld%d",\n'
-                  "\t         (int)b->settings.source, (int)b->load_status);\n"
+                  "\tif (!kshim_disk_detail[0])\n"
+                  '\t\tsnprintf(kshim_disk_detail, sizeof kshim_disk_detail, "src%d:ld%d",\n'
+                  "\t\t         (int)b->settings.source, (int)b->load_status);\n"
                   "\tr = begin_config(b, false, &current);\n",
               ),
           ])
@@ -118,7 +145,7 @@ jobs:
           git config user.email "ci@example.invalid"
           git config user.name "ci"
           git add -A
-          git commit -m "diag: report settings source and load status"
+          git commit -m "diag: settings medium step codes"
           git show --stat --oneline HEAD
 
       - name: Build runtime with official EDL script
@@ -134,12 +161,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "$RUNNER_TEMP/edl-runtime/runtimes"
-          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag6.bin"
-          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag6.bin"
+          cp "$RUNNER_TEMP/edl-runtime/runtimes/TB710FU.bin" "$RUNNER_TEMP/kShimC-tb710fu-diag7.bin"
+          sha256sum "$RUNNER_TEMP/kShimC-tb710fu-diag7.bin"
 
       - name: Upload kShimC.bin
         uses: actions/upload-artifact@v4
         with:
-          name: kShimC-tb710fu-diag6
-          path: ${{ runner.temp }}/kShimC-tb710fu-diag6.bin
+          name: kShimC-tb710fu-diag7
+          path: ${{ runner.temp }}/kShimC-tb710fu-diag7.bin
           if-no-files-found: error
